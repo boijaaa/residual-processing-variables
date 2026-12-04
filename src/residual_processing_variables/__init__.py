@@ -8,4 +8,4 @@ from .analyzer import ProcessingVariableAnalyzer
 from .models import AnalysisResult, ProjectionText
 
 __all__ = ["ProcessingVariableAnalyzer", "AnalysisResult", "ProjectionText"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

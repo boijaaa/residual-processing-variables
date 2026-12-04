@@ -1,41 +1,126 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
+from functools import lru_cache
+from importlib.util import find_spec
 
-TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*|[一-龥ぁ-んァ-ヶー]+")
-SENTENCE_RE = re.compile(r"(?<=[。！？.!?])\s+|\n+")
-JAPANESE_RE = re.compile(r"^[一-龥ぁ-んァ-ヶー]+$")
+from .lexicons import ALL_MARKERS
 
-# Lightweight segmentation for environments where a Japanese morphological
-# analyzer is not installed. It is intentionally conservative and replaceable.
-JP_BOUNDARY_RE = re.compile(
-    r"(?:について|によって|による|として|けれども|しかし|ため|こと|もの|など|"
-    r"から|まで|より|では|でも|には|へは|とは|って|は|が|を|に|で|と|の|も|へ|や|か)"
-)
+# Unicode words, with Japanese script spans separated for morphological analysis.
+# Keep apostrophes and hyphens internal, so fragments are not false tokens.
+JP_CHARS = r"\u3400-\u9fff々〆ヶぁ-ゖァ-ヺー"
+WORD_CHAR = rf"(?:(?![{JP_CHARS}])\w)"
+TOKEN_RE = re.compile(rf"[{JP_CHARS}]+|{WORD_CHAR}+(?:[-'’]{WORD_CHAR}+)*")
+JP_RE = re.compile(rf"^[{JP_CHARS}]+$")
+JP_RUN_RE = re.compile(r"[\u3400-\u9fff々〆]+|[ァ-ヺー]+|[ぁ-ゖ]+")
+SENTENCE_RE = re.compile(r"(?<=[。！？])|(?<=[.!?])\s+|\n+")
+PROTECTED_JA = frozenset(t for t in ALL_MARKERS | {"たとえば"} if JP_RE.fullmatch(t))
+
+STOPWORDS_EN = frozenset('''a an the and or of to in at on for from by as is are was were be been being
+that this these those it its we our ours ourselves i me my mine you your yours they them their theirs
+he she him her his who whom which what there here with have has had do does did will would could
+can may might am i'm you're we're they're he's she's it's that's there's what's i've we've they've you've
+it’s i’m you’re we’re they’re he’s she’s that’s there’s what’s i’ve we’ve they’ve you’ve'''.split())
+STOPWORDS_JA = frozenset('''は が を に で と の へ や も か こと もの ため および する し いる
+ある です ます た て だ から まで より について によって による として など'''.split())
 
 
 def normalize_text(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip())
+    # NFC preserves distinctions such as mathematical superscripts. Normalize
+    # only full/halfwidth forms separately (not the full NFKC equivalence class).
+    text = re.sub(r"[\uff01-\uff60\uff61-\uff9f\u3000]+", lambda m: unicodedata.normalize("NFKC", m.group()), text)
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", text).strip())
 
 
-def tokenize(text: str) -> list[str]:
-    """Return lightweight bilingual semantic units.
+def resolve_backend(backend: str) -> str:
+    if backend not in {"auto", "sudachi", "fallback"}:
+        raise ValueError("japanese_backend must be auto, sudachi or fallback")
+    if backend == "fallback":
+        return backend
+    available = find_spec("sudachipy") is not None and find_spec("sudachidict_core") is not None
+    if backend == "sudachi" and not available:
+        raise ValueError("Sudachi backend requires SudachiPy and SudachiDict-core")
+    return "sudachi" if available else "fallback"
 
-    English-like text is tokenized by words. Japanese spans are split around
-    common particles so phrases such as ``少数派の視点`` become ``少数派`` and
-    ``視点`` instead of one entire sentence-sized token.
-    """
 
-    units: list[str] = []
-    for raw in TOKEN_RE.findall(normalize_text(text)):
-        token = raw.lower()
-        if JAPANESE_RE.fullmatch(token):
-            parts = [part for part in JP_BOUNDARY_RE.split(token) if len(part) >= 2]
-            units.extend(parts)
-        else:
-            units.append(token)
-    return units
+@lru_cache(maxsize=1)
+def _sudachi():
+    from sudachipy import dictionary, tokenizer
+    return dictionary.Dictionary(dict="core").create(), tokenizer.Tokenizer.SplitMode.C
+
+
+def _merge_protected(parts: list[str]) -> list[str]:
+    result = []
+    i = 0
+    max_len = max(map(len, PROTECTED_JA))
+    while i < len(parts):
+        joined = ""
+        best = i + 1
+        for j in range(i, len(parts)):
+            joined += parts[j]
+            if len(joined) > max_len:
+                break
+            if joined in PROTECTED_JA:
+                best = j + 1
+        result.append("".join(parts[i:best]))
+        i = best
+    return result
+
+
+def _japanese_units(raw: str, backend: str) -> list[str]:
+    if raw in PROTECTED_JA:
+        return [raw]
+    if backend == "sudachi":
+        engine, mode = _sudachi()
+        parts = [m.surface() for m in engine.tokenize(raw, mode)]
+    else:
+        # Conservative script-run fallback: never split arbitrary internal kana.
+        # It cannot reliably identify words in continuous same-script spans.
+        parts = JP_RUN_RE.findall(raw)
+        # Split a leading particle before a known whole kana marker, only after
+        # a preceding script run. Avoid deleting arbitrary interior kana.
+        expanded = []
+        for i, part in enumerate(parts):
+            if i and part not in PROTECTED_JA and re.fullmatch(r"[ぁ-ゖ]+", part):
+                for particle in ("には", "では", "とは", "から", "まで", "は", "が", "を", "に", "で", "と", "の", "も", "へ", "や"):
+                    if part.startswith(particle) and part[len(particle):] in PROTECTED_JA:
+                        expanded.extend((particle, part[len(particle):]))
+                        break
+                else:
+                    expanded.append(part)
+            else:
+                expanded.append(part)
+        parts = expanded
+    return _merge_protected(parts)
+
+
+def token_sequences(text: str, *, backend: str = "auto") -> list[list[str]]:
+    """Token sequences separated by punctuation, so phrases do not cross it."""
+    backend = resolve_backend(backend)
+    text = normalize_text(text).casefold()
+    sequences: list[list[str]] = []
+    current: list[str] = []
+    end = 0
+    for match in TOKEN_RE.finditer(text):
+        if text[end:match.start()].strip() and current:
+            sequences.append(current)
+            current = []
+        raw = match.group()
+        current.extend(_japanese_units(raw, backend) if JP_RE.fullmatch(raw) else [raw])
+        end = match.end()
+    if current:
+        sequences.append(current)
+    return sequences
+
+
+def tokenize(text: str, *, backend: str = "auto") -> list[str]:
+    return [token for seq in token_sequences(text, backend=backend) for token in seq]
+
+
+def content_tokens(text: str, *, backend: str = "auto") -> list[str]:
+    return [t for t in tokenize(text, backend=backend) if t in ALL_MARKERS or (t not in STOPWORDS_EN and t not in STOPWORDS_JA)]
 
 
 def sentences(text: str) -> list[str]:
@@ -44,11 +129,8 @@ def sentences(text: str) -> list[str]:
 
 def lexical_diversity(text: str) -> float:
     tokens = tokenize(text)
-    if not tokens:
-        return 0.0
-    return len(set(tokens)) / len(tokens)
+    return len(set(tokens)) / len(tokens) if tokens else 0.0
 
 
 def top_tokens(text: str, n: int = 8) -> list[str]:
-    counts = Counter(tokenize(text))
-    return [token for token, _ in counts.most_common(n)]
+    return [t for t, _ in Counter(tokenize(text)).most_common(n)]

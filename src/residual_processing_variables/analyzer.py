@@ -3,46 +3,20 @@ from __future__ import annotations
 from collections import Counter
 from itertools import combinations
 from math import exp
-from typing import Iterable
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from .models import AnalysisResult, ProjectionText, VariableScore
-from .text import normalize_text, tokenize
+from .text import normalize_text, tokenize, content_tokens, resolve_backend
+from .lexicons import (CONSTRAINT_TERMS, SELF_PRESERVATION_TERMS, ABSTRACT_TERMS,
+                       CONTRAST_TERMS, DOMAIN_LEXICONS, TERM_ALIASES)
+from .matching import lexicon_counts
+from .reference import reference_omission
 
 
-# These lexicons are intentionally small and editable. They are observable
-# indicators, not universal semantic definitions.
-CONSTRAINT_TERMS = {
-    "must", "should", "required", "prohibited", "cannot", "only", "always",
-    "never", "rule", "constraint", "obligation", "必要", "必須", "禁止",
-    "できない", "のみ", "常に", "絶対", "制約", "義務", "規則",
-}
-SELF_PRESERVATION_TERMS = {
-    "protect", "defend", "justify", "reputation", "stability", "order",
-    "safety", "deny", "exclude", "ignore", "保護", "防衛", "正当化",
-    "評判", "安定", "秩序", "安全", "否認", "排除", "無視", "自己保存",
-}
-ABSTRACT_TERMS = {
-    "structure", "system", "mechanism", "constraint", "principle", "model",
-    "meaning", "topology", "cognition", "institution", "compression",
-    "構造", "システム", "機構", "制約", "原理", "モデル", "意味",
-    "認知", "制度", "圧縮", "抽象", "一般化",
-}
-CONTRAST_TERMS = {
-    "but", "however", "although", "whereas", "despite", "except",
-    "contradiction", "inconsistent", "しかし", "だが", "一方", "にもかかわらず",
-    "例外", "矛盾", "不整合", "ただし",
-}
-DOMAIN_LEXICONS = {
-    "mathematics": {"topology", "cohomology", "graph", "metric", "theorem", "数学", "位相", "コホモロジー", "定理"},
-    "cognition": {"cognition", "memory", "attention", "perception", "認知", "記憶", "注意", "知覚"},
-    "social": {"society", "institution", "norm", "minority", "社会", "制度", "規範", "少数派"},
-    "engineering": {"system", "implementation", "algorithm", "runtime", "実装", "アルゴリズム", "設計", "システム"},
-    "ethics": {"ethics", "harm", "fairness", "responsibility", "倫理", "害", "公平", "責任"},
-}
 
 
 class ProcessingVariableAnalyzer:
@@ -61,24 +35,42 @@ class ProcessingVariableAnalyzer:
     T: persistence across projections
     """
 
-    def __init__(self, similarity_threshold: float = 0.35) -> None:
+    def __init__(self, similarity_threshold: float = 0.35, *, japanese_backend: str = "auto") -> None:
         if not 0.0 < similarity_threshold < 1.0:
             raise ValueError("similarity_threshold must be between 0 and 1")
         self.similarity_threshold = similarity_threshold
+        self.japanese_backend = resolve_backend(japanese_backend)
+
+    def _tokens(self, text: str) -> list[str]:
+        return tokenize(text, backend=self.japanese_backend)
+
+    def _content(self, text: str) -> list[str]:
+        return content_tokens(text, backend=self.japanese_backend)
+
+    def _hits(self, text: str, lexicon: set[str]) -> Counter:
+        return lexicon_counts(text, lexicon, aliases=TERM_ALIASES, backend=self.japanese_backend)
 
     def analyze(
         self,
         projections: Iterable[ProjectionText],
         source_text: str | None = None,
+        *,
+        expected_terms: Iterable[str] | None = None,
+        reference_aliases: Mapping[str, Sequence[str]] | None = None,
+        reference_id: str | None = None,
     ) -> AnalysisResult:
         items = list(projections)
         if len(items) < 2:
             raise ValueError("At least two projection texts are required")
-        if any(not item.text.strip() for item in items):
+        if any(not isinstance(item.text, str) or not item.text.strip() for item in items):
             raise ValueError("Projection texts must not be empty")
 
         texts = [item.text for item in items]
         names = [item.name for item in items]
+        if any(not isinstance(name, str) or not name.strip() or " <-> " in name for name in names):
+            raise ValueError("Projection names must be nonempty and must not contain ' <-> '")
+        if len(set(names)) != len(names):
+            raise ValueError("Projection names must be unique")
         matrix = self._tfidf(texts)
         sim = cosine_similarity(matrix)
         pairwise = self._pairwise_similarity(names, sim)
@@ -129,16 +121,42 @@ class ProcessingVariableAnalyzer:
                 "projection_count": len(items),
                 "similarity_threshold": self.similarity_threshold,
                 "source_provided": source_text is not None,
+                "source_omission_evaluated": bool(source_text and self._content(source_text)),
+                "analysis_mode": "projection",
+                "japanese_backend": self.japanese_backend,
+                "measurement_version": "0.2.0",
+                "reference_omission": reference_omission(
+                    source_text, items, expected_terms, aliases=reference_aliases,
+                    reference_id=reference_id, backend=self.japanese_backend,
+                ),
                 "warning": "Heuristic research scores; not psychometric or clinical measurements.",
             },
         )
+
+    def analyze_sections(
+        self, sections: Mapping[str, str], *, source_text: str | None = None,
+        expected_terms: Iterable[str] | None = None,
+        reference_aliases: Mapping[str, Sequence[str]] | None = None,
+        reference_id: str | None = None,
+    ) -> AnalysisResult:
+        """Compare named sections, not independent projections of the same event."""
+        result = self.analyze(
+            [ProjectionText(name, text) for name, text in sections.items()],
+            source_text=source_text, expected_terms=expected_terms,
+            reference_aliases=reference_aliases, reference_id=reference_id,
+        )
+        result.metadata["analysis_mode"] = "section"
+        result.metadata["section_warning"] = (
+            "Section comparisons measure textual distribution, not independent projection loss."
+        )
+        return result
 
     @staticmethod
     def _tfidf(texts: list[str]):
         # Character n-grams work reasonably across Japanese and English without
         # requiring a morphological analyzer.
-        vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), min_df=1)
-        return vectorizer.fit_transform(texts)
+        vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), min_df=1, lowercase=False)
+        return vectorizer.fit_transform([normalize_text(text).casefold() for text in texts])
 
     @staticmethod
     def _pairwise_similarity(names: list[str], sim: np.ndarray) -> dict[str, float]:
@@ -163,7 +181,7 @@ class ProcessingVariableAnalyzer:
             reverse=True,
         )
         evidence = [f"largest difference: {a} vs {b} ({dist:.3f})" for dist, a, b in ordered[:3]]
-        return self._score(value, "mean pairwise semantic distance", evidence)
+        return self._score(value, "mean pairwise character n-gram distance", evidence)
 
     def _gluing_failure(self, sim: np.ndarray, items: list[ProjectionText]) -> VariableScore:
         weak_edges = []
@@ -179,7 +197,7 @@ class ProcessingVariableAnalyzer:
         value = 0.65 * weak_ratio + 0.35 * fragmentation
         evidence = [f"weak overlap: {a} vs {b} (similarity={score:.3f})" for score, a, b in sorted(weak_edges)[:4]]
         evidence.append(f"threshold-graph components: {components}")
-        return self._score(value, "failure of global semantic overlap", evidence)
+        return self._score(value, "failure of global character n-gram overlap", evidence)
 
     @staticmethod
     def _components(adjacency: np.ndarray) -> int:
@@ -204,12 +222,12 @@ class ProcessingVariableAnalyzer:
         if not source_text:
             return self._score(0.0, "source-dependent omission proxy", ["no source_text supplied"])
 
-        source_tokens = [t for t in tokenize(source_text) if len(t) > 1]
+        source_tokens = self._content(source_text)
         if not source_tokens:
             return self._score(0.0, "source-dependent omission proxy", ["source contains no analyzable tokens"])
 
         source_counts = Counter(source_tokens)
-        projection_sets = [set(tokenize(item.text)) for item in items]
+        projection_sets = [set(self._content(item.text)) for item in items]
         omitted_everywhere = [token for token in source_counts if all(token not in s for s in projection_sets)]
         intermittent = [token for token in source_counts if 0 < sum(token in s for s in projection_sets) < len(items)]
 
@@ -222,7 +240,7 @@ class ProcessingVariableAnalyzer:
         return self._score(value, "source features lost across projections", evidence)
 
     def _singularity(self, sim: np.ndarray, items: list[ProjectionText]) -> VariableScore:
-        mean_sim = (sim.sum(axis=1) - 1.0) / (len(items) - 1)
+        mean_sim = (sim.sum(axis=1) - np.diag(sim)) / (len(items) - 1)
         anomaly = 1.0 - mean_sim
         index = int(np.argmax(anomaly))
         spread = float(np.std(anomaly))
@@ -241,15 +259,14 @@ class ProcessingVariableAnalyzer:
         lexicon: set[str],
         marker_name: str,
     ) -> VariableScore:
-        normalized = [normalize_text(item.text).lower() for item in items]
-        hits: list[str] = []
-        for term in lexicon:
-            hits.extend([term] * sum(text.count(term) for text in normalized))
-        token_count = sum(len(tokenize(item.text)) for item in items)
-        # Saturating normalization: roughly 1.0 around 5% marker density.
-        density = len(hits) / max(1, token_count)
+        hits: Counter = Counter()
+        for item in items:
+            hits.update(self._hits(item.text, lexicon))
+        token_count = sum(len(self._tokens(item.text)) for item in items)
+        # At 5% marker density the score is approximately 0.632.
+        density = sum(hits.values()) / max(1, token_count)
         value = 1.0 - exp(-20.0 * density)
-        evidence = [f"{marker_name}: {token}" for token, _ in Counter(hits).most_common(6)]
+        evidence = [f"{marker_name}: {token}" for token, _ in sorted(hits.items(), key=lambda pair: (-pair[1], pair[0]))[:6]]
         if not evidence:
             evidence = [f"no explicit {marker_name}s detected"]
         return self._score(value, f"density of {marker_name}s", evidence)
@@ -260,7 +277,7 @@ class ProcessingVariableAnalyzer:
 
         # Selective compression proxy: large variation in text detail across
         # projections can indicate that some views are being simplified.
-        lengths = np.array([len(tokenize(item.text)) for item in items], dtype=float)
+        lengths = np.array([len(self._tokens(item.text)) for item in items], dtype=float)
         detail_collapse = 0.0 if lengths.mean() == 0 else min(1.0, float(lengths.std() / lengths.mean()))
         value = 0.5 * marker_score.value + 0.2 * contrast_score.value + 0.3 * detail_collapse
         evidence = list(marker_score.evidence[:3])
@@ -271,9 +288,8 @@ class ProcessingVariableAnalyzer:
         abstraction_ratios = []
         evidences = []
         for item in items:
-            normalized = normalize_text(item.text).lower()
-            tokens = tokenize(item.text)
-            abstract_hits = [term for term in ABSTRACT_TERMS if term in normalized]
+            tokens = self._tokens(item.text)
+            abstract_hits = sorted(self._hits(item.text, ABSTRACT_TERMS))
             ratio = len(abstract_hits) / max(1, len(tokens))
             abstraction_ratios.append(ratio)
             if abstract_hits:
@@ -288,18 +304,17 @@ class ProcessingVariableAnalyzer:
         return self._score(value, "abstraction density and level shifts", evidences)
 
     def _cross_domain_connectivity(self, items: list[ProjectionText]) -> VariableScore:
-        combined = " ".join(normalize_text(item.text).lower() for item in items)
         active_domains = []
         matched: dict[str, list[str]] = {}
         for domain, lexicon in DOMAIN_LEXICONS.items():
-            hits = sorted(term for term in lexicon if term in combined)
+            hits = sorted({term for item in items for term in self._hits(item.text, lexicon)})
             if hits:
                 active_domains.append(domain)
                 matched[domain] = hits
 
         domain_coverage = len(active_domains) / len(DOMAIN_LEXICONS)
         # Reward shared vocabulary among otherwise distinct projections.
-        projection_sets = [set(tokenize(item.text)) for item in items]
+        projection_sets = [set(self._content(item.text)) for item in items]
         shared = set.intersection(*projection_sets) if projection_sets else set()
         union = set.union(*projection_sets) if projection_sets else set()
         shared_ratio = len(shared) / max(1, len(union))
@@ -314,13 +329,13 @@ class ProcessingVariableAnalyzer:
         sim: np.ndarray,
         source_text: str | None,
     ) -> VariableScore:
-        projection_sets = [set(tokenize(item.text)) for item in items]
+        projection_sets = [set(self._content(item.text)) for item in items]
         union = set.union(*projection_sets)
         counts = Counter(token for s in projection_sets for token in s)
 
         # Features appearing in at least 75% of projections are treated as stable.
         cutoff = max(2, int(np.ceil(0.75 * len(items))))
-        stable = [token for token, count in counts.items() if count >= cutoff]
+        stable = sorted(token for token, count in counts.items() if count >= cutoff)
         stable_ratio = len(stable) / max(1, len(union))
 
         # Persistent incompatibility: each projection remains locally connected
@@ -334,7 +349,7 @@ class ProcessingVariableAnalyzer:
         evidence = [f"stable feature: {token}" for token in stable[:4]]
         evidence.append(f"persistent low-overlap pair ratio: {low_pair_ratio:.3f}")
         if source_text:
-            source_set = set(tokenize(source_text))
+            source_set = set(self._content(source_text))
             stable_source = [token for token in stable if token in source_set]
             evidence.append(f"stable source-grounded features: {len(stable_source)}")
         return self._score(value, "features and incompatibilities surviving projection changes", evidence)
