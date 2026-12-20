@@ -47,4 +47,4 @@ print(result.to_dict())
 
 ## Restoration note
 
-The six original Python files were restored from the supplied source export. Packaging, documentation, an example and CI were added. The original Japanese tokenization and scoring behavior have not been corrected or redesigned. No license was specified in the source export; no license has been assigned here.
+The six original Python files were restored from the supplied source export. Packaging, documentation, an example and CI were added. The original Japanese tokenization and scoring behavior have not been corrected or redesigned. Licensed under the MIT License; see [LICENSE](LICENSE).
