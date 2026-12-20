@@ -25,3 +25,7 @@ python -m pytest
 ```
 
 元のPythonコード6ファイルを復元し、パッケージ設定・説明・実行例・CIを追加しました。日本語トークン分割を含む既存の分析ロジックは変更していません。ライセンスはMITです([LICENSE](LICENSE)を参照)。
+
+## 関連リポジトリ
+
+- [Structural-Intervention-Engine](https://github.com/boijaaa/Structural-Intervention-Engine)（SIE）：手で書いた因果グラフで「次に何を変えるか」を探す
