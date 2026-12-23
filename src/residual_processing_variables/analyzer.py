@@ -126,7 +126,7 @@ class ProcessingVariableAnalyzer:
                 "source_omission_evaluated": bool(source_text and self._content(source_text)),
                 "analysis_mode": "projection",
                 "japanese_backend": self.japanese_backend,
-                "measurement_version": "0.2.1",
+                "measurement_version": "0.2.2",
                 "reference_omission": reference_omission(
                     source_text, items, expected_terms, aliases=reference_aliases,
                     reference_id=reference_id, backend=self.japanese_backend,

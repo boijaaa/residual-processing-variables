@@ -79,16 +79,20 @@ def _merge_protected(parts: list[str]) -> list[str]:
     return result
 
 
-def _split_marker(part: str) -> list[str]:
+def _split_marker(part: str, *, leading: bool = False) -> list[str]:
     """Split particles off a kana run that is exactly [particle] marker [particle].
 
     Any other run is returned whole, so arbitrary interior kana is never cut.
+    A run that starts the span (leading) keeps a particle joined to "だが":
+    "からだが" and "はだが" are nouns (体, 肌) followed by "が", not a contrast.
     """
     if part in PROTECTED_JA or not HIRAGANA_RE.fullmatch(part):
         return [part]
     for before in ("", *PARTICLES_JA):
         for after in ("", *PARTICLES_JA):
             marker = part[len(before):len(part) - len(after)]
+            if leading and before and marker == "だが":
+                continue
             if marker in PROTECTED_JA and part == before + marker + after:
                 return [unit for unit in (before, marker, after) if unit]
     return [part]
@@ -103,7 +107,8 @@ def _japanese_units(raw: str, backend: str) -> list[str]:
     else:
         # Conservative script-run fallback: never split arbitrary internal kana.
         # It cannot reliably identify words in continuous same-script spans.
-        parts = [unit for part in JP_RUN_RE.findall(raw) for unit in _split_marker(part)]
+        parts = [unit for i, part in enumerate(JP_RUN_RE.findall(raw))
+                 for unit in _split_marker(part, leading=i == 0)]
     return _merge_protected(parts)
 
 

@@ -10,7 +10,7 @@ import pytest
 
 import residual_processing_variables
 from residual_processing_variables import ProcessingVariableAnalyzer, ProjectionText
-from residual_processing_variables.lexicons import CONSTRAINT_TERMS
+from residual_processing_variables.lexicons import CONSTRAINT_TERMS, CONTRAST_TERMS
 from residual_processing_variables.matching import lexicon_counts
 from residual_processing_variables.text import content_tokens, resolve_backend, tokenize
 
@@ -34,6 +34,16 @@ def analyzer(backend="fallback"):
 ])
 def test_particles_do_not_hide_markers(text, expected, backend):
     assert content_tokens(text, backend=backend) == expected
+
+
+@pytest.mark.parametrize("text", ["からだが弱い", "はだが荒れる", "心は強い。からだが弱い"])
+def test_body_and_skin_are_not_contrast_markers(text):
+    assert not lexicon_counts(text, CONTRAST_TERMS, backend="fallback")
+
+
+def test_real_contrast_marker_is_still_found():
+    for text in ("だが弱い", "強い。だが、弱い"):
+        assert lexicon_counts(text, CONTRAST_TERMS, backend="fallback") == {"だが": 1}
 
 
 def test_unknown_kana_is_not_cut():
