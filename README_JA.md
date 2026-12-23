@@ -24,7 +24,7 @@ rpv examples/input.json -o result.json
 python -m pytest
 ```
 
-元のPythonコード6ファイルを復元し、パッケージ設定・説明・実行例・CIを追加しました。日本語トークン分割を含む既存の分析ロジックは変更していません。ライセンスはMITです([LICENSE](LICENSE)を参照)。
+元のPythonコード6ファイルを復元し、パッケージ設定・説明・実行例・CIを追加しました。日本語トークン分割と語彙照合はv0.2.0とv0.2.1で改訂しています([CHANGELOG.md](CHANGELOG.md)を参照)。ライセンスはMITです([LICENSE](LICENSE)を参照)。
 
 ## 関連リポジトリ
 

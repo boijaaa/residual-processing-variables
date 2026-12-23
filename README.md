@@ -47,7 +47,7 @@ print(result.to_dict())
 
 ## Restoration note
 
-The six original Python files were restored from the supplied source export. Packaging, documentation, an example and CI were added. The original Japanese tokenization and scoring behavior have not been corrected or redesigned. Licensed under the MIT License; see [LICENSE](LICENSE).
+The six original Python files were restored from the supplied source export. Packaging, documentation, an example and CI were added. Japanese tokenization and marker matching were revised in v0.2.0 and v0.2.1; see [CHANGELOG.md](CHANGELOG.md). Licensed under the MIT License; see [LICENSE](LICENSE).
 
 ## Related repositories
 

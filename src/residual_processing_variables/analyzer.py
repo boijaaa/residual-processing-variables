@@ -59,6 +59,8 @@ class ProcessingVariableAnalyzer:
         reference_aliases: Mapping[str, Sequence[str]] | None = None,
         reference_id: str | None = None,
     ) -> AnalysisResult:
+        if source_text is not None and not isinstance(source_text, str):
+            raise ValueError("source_text must be a string or None")
         items = list(projections)
         if len(items) < 2:
             raise ValueError("At least two projection texts are required")
@@ -124,7 +126,7 @@ class ProcessingVariableAnalyzer:
                 "source_omission_evaluated": bool(source_text and self._content(source_text)),
                 "analysis_mode": "projection",
                 "japanese_backend": self.japanese_backend,
-                "measurement_version": "0.2.0",
+                "measurement_version": "0.2.1",
                 "reference_omission": reference_omission(
                     source_text, items, expected_terms, aliases=reference_aliases,
                     reference_id=reference_id, backend=self.japanese_backend,
@@ -300,6 +302,8 @@ class ProcessingVariableAnalyzer:
         value = 0.6 * level + 0.4 * movement
         if not evidences:
             evidences = ["few explicit abstraction markers detected"]
+        # Evidence is capped at six entries; keep room for the summary line.
+        evidences = evidences[:5]
         evidences.append(f"between-projection abstraction spread: {np.std(abstraction_ratios):.4f}")
         return self._score(value, "abstraction density and level shifts", evidences)
 
