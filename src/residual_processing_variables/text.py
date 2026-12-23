@@ -12,9 +12,13 @@ from .lexicons import ALL_MARKERS
 # Keep apostrophes and hyphens internal, so fragments are not false tokens.
 JP_CHARS = r"\u3400-\u9fff々〆ヶぁ-ゖァ-ヺー"
 WORD_CHAR = rf"(?:(?![{JP_CHARS}])\w)"
-TOKEN_RE = re.compile(rf"[{JP_CHARS}]+|{WORD_CHAR}+(?:[-'’]{WORD_CHAR}+)*")
+TOKEN_RE = re.compile(rf"[{JP_CHARS}]+|{WORD_CHAR}+(?:[-'’\u2010\u2011]{WORD_CHAR}+)*")
 JP_RE = re.compile(rf"^[{JP_CHARS}]+$")
-JP_RUN_RE = re.compile(r"[\u3400-\u9fff々〆]+|[ァ-ヺー]+|[ぁ-ゖ]+")
+# A long-vowel mark inside a hiragana word (らーめん) does not start a new run.
+JP_RUN_RE = re.compile(r"[\u3400-\u9fff々〆]+|[ァ-ヺー]+|[ぁ-ゖ]+(?:ー+[ぁ-ゖ]+)*")
+HIRAGANA_RE = re.compile(r"[ぁ-ゖー]+")
+# Typographic variants of the same word must not look like different words.
+WORD_PUNCTUATION = str.maketrans({"’": "'", "\u2010": "-", "\u2011": "-"})
 SENTENCE_RE = re.compile(r"(?<=[。！？])|(?<=[.!?])\s+|\n+")
 PROTECTED_JA = frozenset(t for t in ALL_MARKERS | {"たとえば"} if JP_RE.fullmatch(t))
 
@@ -24,7 +28,10 @@ he she him her his who whom which what there here with have has had do does did 
 can may might am i'm you're we're they're he's she's it's that's there's what's i've we've they've you've
 it’s i’m you’re we’re they’re he’s she’s that’s there’s what’s i’ve we’ve they’ve you’ve'''.split())
 STOPWORDS_JA = frozenset('''は が を に で と の へ や も か こと もの ため および する し いる
-ある です ます た て だ から まで より について によって による として など'''.split())
+ある です ます た て だ から まで より について によって による として など
+には では とは'''.split())
+# Longer particles first, so that "では" is tried before "で".
+PARTICLES_JA = ("には", "では", "とは", "から", "まで", "は", "が", "を", "に", "で", "と", "の", "も", "へ", "や")
 
 
 def normalize_text(text: str) -> str:
@@ -48,7 +55,10 @@ def resolve_backend(backend: str) -> str:
 @lru_cache(maxsize=1)
 def _sudachi():
     from sudachipy import dictionary, tokenizer
-    return dictionary.Dictionary(dict="core").create(), tokenizer.Tokenizer.SplitMode.C
+    core = dictionary.Dictionary(dict="core")
+    # Dictionary.create() is deprecated in newer SudachiPy releases.
+    engine = core.tokenizer() if hasattr(core, "tokenizer") else core.create()
+    return engine, tokenizer.Tokenizer.SplitMode.C
 
 
 def _merge_protected(parts: list[str]) -> list[str]:
@@ -69,6 +79,21 @@ def _merge_protected(parts: list[str]) -> list[str]:
     return result
 
 
+def _split_marker(part: str) -> list[str]:
+    """Split particles off a kana run that is exactly [particle] marker [particle].
+
+    Any other run is returned whole, so arbitrary interior kana is never cut.
+    """
+    if part in PROTECTED_JA or not HIRAGANA_RE.fullmatch(part):
+        return [part]
+    for before in ("", *PARTICLES_JA):
+        for after in ("", *PARTICLES_JA):
+            marker = part[len(before):len(part) - len(after)]
+            if marker in PROTECTED_JA and part == before + marker + after:
+                return [unit for unit in (before, marker, after) if unit]
+    return [part]
+
+
 def _japanese_units(raw: str, backend: str) -> list[str]:
     if raw in PROTECTED_JA:
         return [raw]
@@ -78,21 +103,7 @@ def _japanese_units(raw: str, backend: str) -> list[str]:
     else:
         # Conservative script-run fallback: never split arbitrary internal kana.
         # It cannot reliably identify words in continuous same-script spans.
-        parts = JP_RUN_RE.findall(raw)
-        # Split a leading particle before a known whole kana marker, only after
-        # a preceding script run. Avoid deleting arbitrary interior kana.
-        expanded = []
-        for i, part in enumerate(parts):
-            if i and part not in PROTECTED_JA and re.fullmatch(r"[ぁ-ゖ]+", part):
-                for particle in ("には", "では", "とは", "から", "まで", "は", "が", "を", "に", "で", "と", "の", "も", "へ", "や"):
-                    if part.startswith(particle) and part[len(particle):] in PROTECTED_JA:
-                        expanded.extend((particle, part[len(particle):]))
-                        break
-                else:
-                    expanded.append(part)
-            else:
-                expanded.append(part)
-        parts = expanded
+        parts = [unit for part in JP_RUN_RE.findall(raw) for unit in _split_marker(part)]
     return _merge_protected(parts)
 
 
@@ -107,7 +118,7 @@ def token_sequences(text: str, *, backend: str = "auto") -> list[list[str]]:
         if text[end:match.start()].strip() and current:
             sequences.append(current)
             current = []
-        raw = match.group()
+        raw = match.group().translate(WORD_PUNCTUATION)
         current.extend(_japanese_units(raw, backend) if JP_RE.fullmatch(raw) else [raw])
         end = match.end()
     if current:

@@ -16,12 +16,15 @@ def reference_omission(source_text: str | None, items: list[ProjectionText], exp
             raise ValueError("Expected terms and aliases must be nonempty strings")
         return normalize_text(term).casefold()
     terms = sorted({key(t) for t in expected_terms}) if expected_terms is not None else []
-    alias_map = {}
+    if aliases is not None and not isinstance(aliases, Mapping):
+        raise ValueError("Aliases must map an expected term to a sequence of strings")
+    alias_map: dict[str, list[str]] = {}
     for term, variants in (aliases or {}).items():
         canonical = key(term)
         if canonical not in terms or isinstance(variants, str):
             raise ValueError("Aliases must map an expected term to a sequence of strings")
-        alias_map[canonical] = sorted({key(v) for v in variants})
+        # Keys such as "AI" and "ai" name the same term: combine their aliases.
+        alias_map[canonical] = sorted({key(v) for v in variants} | set(alias_map.get(canonical, ())))
     output = {"evaluated": bool(terms), "score": None, "reference_id": reference_id,
               "expected_terms": terms, "aliases": alias_map,
               "absent_in_source": None, "absent_in_projections": None,
